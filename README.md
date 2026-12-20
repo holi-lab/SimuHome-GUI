@@ -1,5 +1,7 @@
 # SimuHome-GUI
 
+[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE)
+
 An interactive 2D virtual smart-home interface for [SimuHome](https://github.com/holi-lab/SimuHome), a temporal- and environment-aware simulator and benchmark for smart-home LLM agents.
 
 ![SimuHome-GUI running with the original four-room layout](docs/preview.png)
@@ -128,4 +130,4 @@ The original four-room, 15-device GUI, room updates, activity history, JSON expo
 
 The original interface uses third-party graphics by [LimeZu](https://limezu.itch.io/). Their asset licenses restrict redistribution, so the artwork archives and generated sprite files are kept outside this repository. Users must provide their own licensed copies. The original Tiled map is also excluded pending authorization from its authors.
 
-The upstream [SimuHome](https://github.com/holi-lab/SimuHome) repository declares [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/). The license and permissions for this extension and modified map are pending maintainer review before public release.
+The SimuHome-GUI source code is licensed under [CC BY-NC-ND 4.0](LICENSE), consistent with the upstream [SimuHome](https://github.com/holi-lab/SimuHome) repository. Third-party artwork depicted in the preview remains subject to its own license terms. The original Tiled map and raw artwork are excluded.
