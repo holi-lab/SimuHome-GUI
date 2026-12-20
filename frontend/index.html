@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111713" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23d8f36a'/%3E%3Cpath d='M18 36 32 22l14 14v12H18z' fill='%23111713'/%3E%3C/svg%3E" />
+    <title>SimuHome · Live home</title>
+  </head>
+  <body>
+    <main id="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/virtual-home/" aria-label="SimuHome home">
+          <span class="brand-mark">S</span>
+          <strong>SimuHome</strong>
+        </a>
+        <div class="home-meta">
+          <span id="virtual-time">—</span>
+          <span id="connection" class="connection disconnected"><i></i> Connecting</span>
+          <button id="pause-clock" type="button" disabled>Pause</button>
+          <select id="clock-speed" aria-label="Simulation speed" disabled>
+            <option value="1">1×</option><option value="2">2×</option>
+            <option value="5">5×</option><option value="10">10×</option>
+          </select>
+        </div>
+        <nav class="actions" aria-label="Home controls">
+          <button id="open-rooms" type="button" disabled>Rooms</button>
+          <button id="open-devices" type="button" disabled>Devices</button>
+          <button id="open-activity" type="button">Activity</button>
+          <button id="open-settings" type="button" disabled>Setup</button>
+        </nav>
+      </header>
+
+      <section class="home-stage" aria-label="Interactive virtual home">
+        <div id="pixi-root"></div>
+        <details class="map-controls">
+          <summary>Map controls</summary>
+          <div>
+            <p>WASD or arrows to walk. E to inspect.</p>
+            <p>Drag to pan. Scroll to zoom.</p>
+            <button id="reset-view" type="button">Reset view</button>
+          </div>
+        </details>
+        <div id="nearby-prompt" class="nearby-prompt" aria-live="polite">
+          <kbd>E</kbd>
+          <span>Inspect device</span>
+        </div>
+        <div id="empty-state" class="empty-state">
+          <span class="empty-icon">⌂</span>
+          <h1>Your home is quiet</h1>
+          <p>Load the four-room demo to connect the live simulator to this space.</p>
+          <button id="load-demo-empty" class="primary">Bring the home online</button>
+        </div>
+        <div id="toast" class="toast" role="status"></div>
+      </section>
+
+      <button id="toggle-conversation" type="button" aria-controls="home-conversation"
+        aria-expanded="false">Conversation</button>
+      <aside id="home-conversation" class="home-dialog" aria-labelledby="conversation-title">
+        <header class="conversation-header">
+          <div>
+            <h2 id="conversation-title">Conversation</h2>
+            <span id="command-model" role="status">Checking model configuration…</span>
+          </div>
+          <select id="command-room" aria-label="User location" disabled><option value="">Resident location</option></select>
+        </header>
+        <div class="conversation-body">
+          <p id="conversation-empty">Send a command to start a conversation.</p>
+          <div id="conversation-log" role="log" aria-label="Messages" tabindex="0" hidden></div>
+        </div>
+        <footer class="conversation-footer">
+          <p id="conversation-pending" role="status" hidden></p>
+          <details id="workflow-preview" hidden>
+            <summary id="workflow-preview-title">Scheduled action</summary>
+            <section id="workflow-summary" aria-label="Scheduled action" tabindex="0" aria-live="polite"></section>
+          </details>
+          <button id="advance-laundry" type="button" hidden>Fast-forward to wash end</button>
+          <form id="home-command-form" class="home-command-form">
+            <input id="home-command-input" type="text" autocomplete="off" aria-label="Ask your home"
+              maxlength="4000" placeholder="Checking model configuration…" disabled />
+            <button id="home-command-submit" type="submit" aria-label="Send command" disabled>↑</button>
+          </form>
+        </footer>
+      </aside>
+
+      <aside id="inspector" class="inspector" aria-live="polite">
+        <button id="close-inspector" class="close-button" aria-label="Close device details">×</button>
+        <label class="device-picker">Device <select id="inspect-device"></select></label>
+        <p class="eyebrow" id="device-room">Device</p>
+        <h2 id="device-name">Select a device</h2>
+        <div id="device-status" class="device-status" role="status"></div>
+        <div id="device-controls" class="device-controls"></div>
+        <details>
+          <summary>Device layout</summary>
+          <div class="layout-actions">
+            <button id="move-device" type="button">Move on map</button>
+            <button id="reset-device-position" type="button" hidden>Reset position</button>
+            <button id="open-add-device" type="button">Add device</button>
+            <button id="remove-custom-device" type="button" hidden>Remove device</button>
+          </div>
+        </details>
+        <details>
+          <summary>Live attributes</summary>
+          <dl id="device-attributes"></dl>
+        </details>
+      </aside>
+      <dialog id="add-device-dialog" aria-labelledby="add-device-title">
+        <form id="add-device-form">
+          <h2 id="add-device-title">Add a device</h2>
+          <label>Room <select id="add-device-room" required></select></label>
+          <label>Device type <select id="add-device-type" required></select></label>
+          <p id="layout-error" role="status" hidden></p>
+          <footer>
+            <button id="close-add-device" type="button">Cancel</button>
+            <button id="submit-add-device" type="submit" class="primary">Add device</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="room-readings" aria-labelledby="room-readings-title">
+        <header>
+          <h2 id="room-readings-title">Room readings</h2>
+          <form method="dialog"><button type="submit" aria-label="Close room readings">×</button></form>
+        </header>
+        <div id="room-reading-grid"></div>
+        <form id="room-environment-form" hidden>
+          <label>Room <select id="environment-room"></select></label>
+          <label>Temperature (°C)
+            <input id="environment-temperature" type="number" min="-40" max="60" step="0.01" required />
+          </label>
+          <label>Humidity (%)
+            <input id="environment-humidity" type="number" min="0" max="100" step="0.01" required />
+          </label>
+          <button type="submit">Update room</button>
+          <p id="room-environment-result" role="status"></p>
+        </form>
+      </dialog>
+      <dialog id="home-settings" aria-labelledby="settings-title">
+        <h2 id="settings-title">Setup</h2>
+        <label class="character-picker">Resident
+          <select id="character-select" aria-label="Choose resident"></select>
+        </label>
+        <form id="settings-form">
+          <h3>Initial conditions</h3>
+          <label>Start time <input id="start-time" type="datetime-local" step="1" required /></label>
+          <label>Scenario
+            <select id="scenario-preset">
+              <option value="">Custom</option><option value="standard">Standard home</option>
+              <option value="warm">Warm living room</option><option value="laundry">Laundry and lights</option>
+            </select>
+          </label>
+          <div id="room-settings"></div>
+          <footer>
+            <button id="load-demo" type="button">Restart scenario</button>
+            <button id="close-settings" type="button">Cancel</button>
+            <button id="apply-settings" class="primary" type="submit">Apply and reset home</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="activity" aria-labelledby="activity-title">
+        <header>
+          <h2 id="activity-title">Home activity</h2>
+          <button id="close-activity" type="button" aria-label="Close activity">×</button>
+        </header>
+        <section><h3>Scheduled actions</h3><p id="workflow-feedback" role="status" hidden></p><ul id="workflow-list"></ul></section>
+        <details>
+          <summary>Environment history</summary>
+          <div class="chart-options">
+            <select id="chart-room" aria-label="Room"></select>
+            <select id="chart-metric" aria-label="Reading"></select>
+          </div>
+          <canvas id="environment-chart" width="520" height="160" aria-label="Environment history over simulation time"></canvas>
+          <p id="chart-summary"></p>
+        </details>
+        <details><summary>Changes and conversation</summary><ol id="activity-log"></ol></details>
+        <footer><button id="download-activity" type="button">Export JSON</button></footer>
+      </dialog>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

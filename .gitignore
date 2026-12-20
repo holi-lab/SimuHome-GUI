@@ -1,0 +1,22 @@
+# Local environment and generated dependencies
+.env
+.env.*
+!.env.example
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+*.log
+server.out
+
+# Licensed resources supplied locally
+assets/modern/
+assets/tiled/runtime/
+assets/tiled/example_home.tmj
+frontend/public/resident-full.png
+
+# Research and demo outputs
+experiments/
+deliverables/
+test-results/
