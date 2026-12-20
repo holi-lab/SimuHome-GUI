@@ -2,6 +2,10 @@
 
 A 2D virtual smart-home interface for [SimuHome](https://github.com/holi-lab/SimuHome).
 
+![SimuHome-GUI running with the original four-room layout](docs/preview.png)
+
+*Live simulator preview. Tile and character artwork by [LimeZu](https://limezu.itch.io/).*
+
 The interface visualizes the simulated home, its devices, room conditions, and
 virtual time. It supports manual device control, optional model-driven
 conversation, scheduled actions, and activity history with JSON export.
