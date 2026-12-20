@@ -1,0 +1,1649 @@
+diff --git a/.gitignore b/.gitignore
+index 103c1be..33009e2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -22,3 +22,10 @@ __MACOSX/
+ 
+ # Logs and outputs
+ server.out
++
++# Local GUI resources
++assets/modern/
++assets/tiled/runtime/
++assets/tiled/example_home.tmj
++src/virtual_home/frontend/node_modules/
++src/virtual_home/frontend/dist/
+diff --git a/src/agents/strategies/react_agent.py b/src/agents/strategies/react_agent.py
+index a8257b9..d91c010 100644
+--- a/src/agents/strategies/react_agent.py
++++ b/src/agents/strategies/react_agent.py
+@@ -340,12 +340,14 @@ class ReActAgent(AgentStrategy):
+         *,
+         user_location: Optional[str] = None,
+         current_time: Optional[str] = None,
++        history: Optional[List[ChatMessage]] = None,
++        system_prompt: Optional[str] = None,
+     ) -> AgentResult:
+         self._events = []
+         self._consecutive_failures = 0
+         self._workflow_poll_counts = {}
+ 
+-        system_content = SYSTEM_PROMPT.format(tools=render_tool_markdown_table())
++        system_content = (system_prompt or SYSTEM_PROMPT).format(tools=render_tool_markdown_table())
+         user_content = USER_PROMPT.format(
+             user_query=user_query,
+             user_location=user_location or "None",
+@@ -356,6 +358,8 @@ class ReActAgent(AgentStrategy):
+             ChatMessage(role="system", content=system_content)
+         ]
+         messages.extend(self._build_one_shot_prompt())
++        if history:
++            messages.extend(history)
+         messages.append(ChatMessage(role="user", content=user_content))
+ 
+         steps: List[AgentStep] = []
+diff --git a/src/simulator/application/device_factory.py b/src/simulator/application/device_factory.py
+index 02e2a64..97f6396 100644
+--- a/src/simulator/application/device_factory.py
++++ b/src/simulator/application/device_factory.py
+@@ -20,6 +20,10 @@ from src.simulator.domain.devices.freezer import Freezer
+ from src.simulator.domain.devices.refrigerator import Refrigerator
+ from src.simulator.domain.devices.electrical_sensor import ElectricalSensor
+ 
++from src.simulator.domain.devices.smart_plug import SmartPlug
++from src.simulator.domain.devices.door_lock import DoorLock
++from src.simulator.domain.devices.oven import Oven
++
+ DEVICE_FACTORY: Dict[str, Callable[..., Device]] = {
+     "on_off_light": OnOffLight,
+     "dimmable_light": DimmableLight,
+@@ -40,24 +44,33 @@ DEVICE_FACTORY: Dict[str, Callable[..., Device]] = {
+     "refrigerator": Refrigerator,
+ }
+ 
++# Keep the original benchmark catalog stable. GUI layouts may explicitly use these.
++GUI_DEVICE_FACTORY: Dict[str, Callable[..., Device]] = {
++    "smart_plug": SmartPlug,
++    "door_lock": DoorLock,
++    "oven": Oven,
++}
++
+ 
+-def get_supported_device_types() -> List[str]:
+-    
+-    return list(DEVICE_FACTORY.keys())
++def get_supported_device_types(*, include_gui_devices: bool = False) -> List[str]:
++    device_types = list(DEVICE_FACTORY)
++    if include_gui_devices:
++        device_types.extend(GUI_DEVICE_FACTORY)
++    return device_types
+ 
+ 
+ def is_valid_device_type(device_type: str) -> bool:
+     
+-    return device_type in DEVICE_FACTORY
++    return device_type in DEVICE_FACTORY or device_type in GUI_DEVICE_FACTORY
+ 
+ 
+ def create_device(device_type: str, device_id: str) -> Device:
+     
+     if not is_valid_device_type(device_type):
+-        supported_types = get_supported_device_types()
++        supported_types = get_supported_device_types(include_gui_devices=True)
+         raise ValueError(
+             f"Unsupported device_type: {device_type}. Supported: {supported_types}"
+         )
+ 
+-    device_cls = DEVICE_FACTORY[device_type]
++    device_cls = DEVICE_FACTORY.get(device_type) or GUI_DEVICE_FACTORY[device_type]
+     return device_cls(device_id)
+diff --git a/src/simulator/domain/clusters/door_lock.py b/src/simulator/domain/clusters/door_lock.py
+new file mode 100644
+index 0000000..04c041a
+--- /dev/null
++++ b/src/simulator/domain/clusters/door_lock.py
+@@ -0,0 +1,601 @@
++# app/clusters/door_lock.py
++
++from collections.abc import Callable
++from enum import IntEnum
++from typing import Any
++
++from src.simulator.domain.clusters.base import Cluster
++from src.simulator.domain.result import ErrorCode, Result
++
++
++class DlLockState(IntEnum):
++    NOT_FULLY_LOCKED = 0x00
++    LOCKED = 0x01
++    UNLOCKED = 0x02
++    UNLATCHED = 0x03
++
++
++class DlLockType(IntEnum):
++    DEADBOLT = 0x00
++    MAGNETIC = 0x01
++    OTHER = 0x02
++    MORTISE = 0x03
++    RIM = 0x04
++    LATCH_BOLT = 0x05
++    CYLINDRICAL_LOCK = 0x06
++    TUBULAR_LOCK = 0x07
++    INTERCONNECTED_LOCK = 0x08
++    DEAD_LATCH = 0x09
++    DOOR_FURNITURE = 0x0A
++    EUROCYLINDER = 0x0B
++
++
++class DoorLockFeature(IntEnum):
++    PIN_CREDENTIAL = 0x01
++    RFID_CREDENTIAL = 0x02
++    FINGER_CREDENTIALS = 0x04
++    LOGGING = 0x08
++    WEEKDAY_ACCESS_SCHEDULES = 0x10
++    DOOR_POSITION_SENSOR = 0x20
++    FACE_CREDENTIALS = 0x40
++    CREDENTIAL_OVER_THE_AIR = 0x80
++    USER = 0x100
++    NOTIFICATION = 0x200
++    YEARDAY_ACCESS_SCHEDULES = 0x400
++    HOLIDAY_SCHEDULES = 0x800
++    UNBOLT = 0x1000
++
++
++class DlUserStatus(IntEnum):
++    AVAILABLE = 0x00
++    OCCUPIED_ENABLED = 0x01
++    OCCUPIED_DISABLED = 0x03
++
++
++class DlUserType(IntEnum):
++    UNRESTRICTED_USER = 0x00
++    YEARDAY_SCHEDULE_USER = 0x01
++    WEEKDAY_SCHEDULE_USER = 0x02
++    PROGRAMMING_USER = 0x03
++    NON_ACCESS_USER = 0x04
++    FORCED_USER = 0x05
++    DISPOSABLE_USER = 0x06
++    EXPIRING_USER = 0x07
++    SCHEDULE_RESTRICTED_USER = 0x08
++    REMOTE_ONLY_USER = 0x09
++
++
++class DlCredentialRule(IntEnum):
++    SINGLE = 0x00
++    DUAL = 0x01
++    TRI = 0x02
++
++
++class DlDataOperationType(IntEnum):
++    ADD = 0x00
++    CLEAR = 0x01
++    MODIFY = 0x02
++
++
++class DoorLockCluster(Cluster):
++    """Matter 1.4 Door Lock Cluster (0x0101).
++
++    Mandatory surface: LockDoor / UnlockDoor over LockState / LockType /
++    ActuatorEnabled.
++
++    Optional surface, enabled per-instance via `features`:
++    - `UnlockWithTimeout` — always available (an optional command, not
++      feature-gated in the spec). Unlocks, then re-locks automatically once the
++      timeout elapses.
++    - USER feature (0x100) — `SetUser` / `GetUser` / `ClearUser` over a bounded
++      user table.
++
++    Credential features (PIN, RFID, fingerprint) remain unimplemented, so
++    passing a PINCode is refused rather than silently ignored. Users can be
++    provisioned as records, but they cannot yet carry credentials — the spec's
++    SetCredential family is out of scope, and FeatureMap reflects that.
++    """
++
++    CLUSTER_ID: int = 0x0101
++    CLUSTER_REVISION: int = 7
++
++    FEATURE_USR = int(DoorLockFeature.USER)
++
++    # Bounds the user table so ClearUser/SetUser have a defined range to
++    # validate against; the spec requires this attribute whenever USR is on.
++    DEFAULT_TOTAL_USERS_SUPPORTED: int = 10
++
++    # Spec sentinel meaning "apply to every user index".
++    ALL_USERS_INDEX: int = 0xFFFE
++
++    MAX_UNLOCK_TIMEOUT_SECONDS: int = 65535
++
++    def __init__(
++        self,
++        lock_type: DlLockType = DlLockType.DEADBOLT,
++        initial_lock_state: DlLockState = DlLockState.LOCKED,
++        features: int = 0,
++        total_users_supported: int | None = None,
++    ):
++        super().__init__(cluster_id="DoorLock")
++
++        self.feature_map: int = int(features)
++
++        self.attributes: dict[str, Any] = {
++            "LockState": DlLockState(int(initial_lock_state)),
++            "LockType": DlLockType(int(lock_type)),
++            "ActuatorEnabled": True,
++            "FeatureMap": self.feature_map,
++            "ClusterRevision": self.CLUSTER_REVISION,
++        }
++
++        # LockState changes through commands only, mirroring how the OnOff
++        # cluster keeps its OnOff attribute command-driven.
++        self.readonly_attributes: set[str] = {
++            "LockState",
++            "LockType",
++            "ActuatorEnabled",
++            "FeatureMap",
++            "ClusterRevision",
++        }
++
++        self.commands: dict[str, Callable[..., Result]] = {
++            "LockDoor": self._lock_door,
++            "UnlockDoor": self._unlock_door,
++            "UnlockWithTimeout": self._unlock_with_timeout,
++        }
++
++        self._users: dict[int, dict[str, Any]] = {}
++
++        if self.has_feature(self.FEATURE_USR):
++            total_users = (
++                self.DEFAULT_TOTAL_USERS_SUPPORTED
++                if total_users_supported is None
++                else int(total_users_supported)
++            )
++            if total_users < 1:
++                raise ValueError("total_users_supported must be >= 1")
++
++            self.attributes["NumberOfTotalUsersSupported"] = total_users
++            self.readonly_attributes.add("NumberOfTotalUsersSupported")
++
++            self.commands["SetUser"] = self._set_user
++            self.commands["GetUser"] = self._get_user
++            self.commands["ClearUser"] = self._clear_user
++
++        # Pending auto-relock state for UnlockWithTimeout.
++        self._relock_remaining_seconds: int = 0
++        self._relock_tick_accumulator_seconds: float = 0.0
++
++    def has_feature(self, feature: int) -> bool:
++        return (self.feature_map & int(feature)) != 0
++
++    def _check_actuator_enabled(self) -> Result:
++        """A disabled actuator cannot physically move the bolt."""
++        if not self.attributes.get("ActuatorEnabled", False):
++            return Result.fail(
++                ErrorCode.INVALID_STATE,
++                "Lock actuator is disabled",
++                "ActuatorEnabled is false, so the lock cannot be operated remotely.",
++            )
++        return Result.ok()
++
++    def _reject_unsupported_credential(self, pin_code: object) -> Result:
++        """Refuse credentials rather than silently ignoring them."""
++        if pin_code is None:
++            return Result.ok()
++
++        return Result.fail(
++            ErrorCode.UNSUPPORTED_COMMAND,
++            "PIN credentials are not supported by this lock",
++            "The PIN feature is not enabled (FeatureMap=0). "
++            "Call LockDoor()/UnlockDoor() without a PINCode.",
++        )
++
++    def _set_lock_state(self, new_state: DlLockState, command_id: str) -> Result:
++        old_state = self.attributes["LockState"]
++        self.attributes["LockState"] = new_state
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command": command_id,
++                "old_value": DlLockState(int(old_state)).name,
++                "new_value": new_state.name,
++            }
++        )
++
++    def _cancel_pending_relock(self) -> None:
++        """Drop any scheduled auto-relock.
++
++        Any explicit lock/unlock supersedes a pending timeout — otherwise a
++        stale timer would later slam a door the user just chose to open.
++        """
++        self._relock_remaining_seconds = 0
++        self._relock_tick_accumulator_seconds = 0.0
++
++    def _lock_door(self, PINCode: object = None) -> Result:
++        """
++        Engage the lock.
++
++        Args:
++            PINCode: Not supported on this lock; passing one is an error.
++
++        Examples:
++            - LockDoor()
++        """
++        credential_check = self._reject_unsupported_credential(PINCode)
++        if not credential_check.success:
++            return credential_check
++
++        actuator_check = self._check_actuator_enabled()
++        if not actuator_check.success:
++            return actuator_check
++
++        self._cancel_pending_relock()
++        return self._set_lock_state(DlLockState.LOCKED, "LockDoor")
++
++    def _unlock_door(self, PINCode: object = None) -> Result:
++        """
++        Release the lock.
++
++        Args:
++            PINCode: Not supported on this lock; passing one is an error.
++
++        Examples:
++            - UnlockDoor()
++        """
++        credential_check = self._reject_unsupported_credential(PINCode)
++        if not credential_check.success:
++            return credential_check
++
++        actuator_check = self._check_actuator_enabled()
++        if not actuator_check.success:
++            return actuator_check
++
++        self._cancel_pending_relock()
++        return self._set_lock_state(DlLockState.UNLOCKED, "UnlockDoor")
++
++    def _unlock_with_timeout(self, Timeout: object, PINCode: object = None) -> Result:
++        """
++        Unlock, then re-lock automatically after Timeout seconds.
++
++        Args:
++            Timeout (int): Seconds until the lock re-engages (1-65535).
++            PINCode: Not supported on this lock; passing one is an error.
++
++        Examples:
++            - UnlockWithTimeout(Timeout=30)
++        """
++        credential_check = self._reject_unsupported_credential(PINCode)
++        if not credential_check.success:
++            return credential_check
++
++        if isinstance(Timeout, bool) or not isinstance(Timeout, int):
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid Timeout type",
++                "Timeout must be uint16 seconds. Usage: UnlockWithTimeout(Timeout=30)",
++            )
++
++        if Timeout < 1 or Timeout > self.MAX_UNLOCK_TIMEOUT_SECONDS:
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid Timeout",
++                f"Timeout must be between 1 and {self.MAX_UNLOCK_TIMEOUT_SECONDS} "
++                f"seconds, got {Timeout}.",
++            )
++
++        actuator_check = self._check_actuator_enabled()
++        if not actuator_check.success:
++            return actuator_check
++
++        result = self._set_lock_state(DlLockState.UNLOCKED, "UnlockWithTimeout")
++        self._relock_remaining_seconds = int(Timeout)
++        self._relock_tick_accumulator_seconds = 0.0
++
++        data = dict(result.data or {})
++        data["relock_after_seconds"] = int(Timeout)
++        return Result.ok(data)
++
++    # ===== USER feature (0x100) =====
++
++    def _require_user_feature(self) -> Result:
++        if not self.has_feature(self.FEATURE_USR):
++            return Result.fail(
++                ErrorCode.UNSUPPORTED_COMMAND,
++                "User management is not supported by this lock",
++                "The USER feature is not enabled on this DoorLock cluster.",
++            )
++        return Result.ok()
++
++    def _validate_user_index(self, user_index: object, *, allow_all: bool) -> Result:
++        if isinstance(user_index, bool) or not isinstance(user_index, int):
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid UserIndex type",
++                "UserIndex must be an integer.",
++            )
++
++        if allow_all and user_index == self.ALL_USERS_INDEX:
++            return Result.ok()
++
++        total = int(self.attributes.get("NumberOfTotalUsersSupported", 0))
++        if user_index < 1 or user_index > total:
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "UserIndex out of range",
++                f"UserIndex must be between 1 and {total}, got {user_index}.",
++            )
++        return Result.ok()
++
++    def _set_user(
++        self,
++        OperationType: object,
++        UserIndex: object,
++        UserName: object = None,
++        UserUniqueID: object = None,
++        UserStatus: object = None,
++        UserType: object = None,
++        CredentialRule: object = None,
++    ) -> Result:
++        """
++        Create, modify, or clear a user record.
++
++        Args:
++            OperationType (int): 0=Add, 1=Clear, 2=Modify.
++            UserIndex (int): 1-based slot, bounded by NumberOfTotalUsersSupported.
++            UserName (str): Optional label.
++            UserUniqueID (int): Optional caller-assigned identifier.
++            UserStatus (int): 0=Available, 1=OccupiedEnabled, 3=OccupiedDisabled.
++            UserType (int): See DlUserType; defaults to UnrestrictedUser.
++            CredentialRule (int): 0=Single, 1=Dual, 2=Tri.
++
++        Examples:
++            - SetUser(OperationType=0, UserIndex=1, UserName="Jiwoo")
++        """
++        feature_check = self._require_user_feature()
++        if not feature_check.success:
++            return feature_check
++
++        index_check = self._validate_user_index(UserIndex, allow_all=False)
++        if not index_check.success:
++            return index_check
++
++        try:
++            operation = DlDataOperationType(int(OperationType))
++        except (TypeError, ValueError):
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid OperationType",
++                "OperationType must be 0(Add), 1(Clear), or 2(Modify).",
++            )
++
++        user_index = int(UserIndex)
++
++        if operation == DlDataOperationType.CLEAR:
++            self._users.pop(user_index, None)
++            return Result.ok(
++                {
++                    "cluster": self.cluster_id,
++                    "command": "SetUser",
++                    "operation": operation.name,
++                    "user_index": user_index,
++                }
++            )
++
++        if operation == DlDataOperationType.ADD and user_index in self._users:
++            return Result.fail(
++                ErrorCode.CONSTRAINT_ERROR,
++                "User slot already occupied",
++                f"UserIndex {user_index} already exists. Use OperationType=2 (Modify).",
++            )
++
++        if operation == DlDataOperationType.MODIFY and user_index not in self._users:
++            return Result.fail(
++                ErrorCode.CONSTRAINT_ERROR,
++                "User slot is empty",
++                f"UserIndex {user_index} does not exist. Use OperationType=0 (Add).",
++            )
++
++        try:
++            status = (
++                DlUserStatus.OCCUPIED_ENABLED
++                if UserStatus is None
++                else DlUserStatus(int(UserStatus))
++            )
++            user_type = (
++                DlUserType.UNRESTRICTED_USER
++                if UserType is None
++                else DlUserType(int(UserType))
++            )
++            credential_rule = (
++                DlCredentialRule.SINGLE
++                if CredentialRule is None
++                else DlCredentialRule(int(CredentialRule))
++            )
++        except (TypeError, ValueError) as error:
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid user enum value",
++                str(error),
++            )
++
++        if UserName is not None and not isinstance(UserName, str):
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid UserName",
++                "UserName must be a string when provided.",
++            )
++
++        if UserUniqueID is not None and (
++            isinstance(UserUniqueID, bool) or not isinstance(UserUniqueID, int)
++        ):
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR,
++                "Invalid UserUniqueID",
++                "UserUniqueID must be an integer when provided.",
++            )
++
++        existing = self._users.get(user_index, {})
++        self._users[user_index] = {
++            "UserIndex": user_index,
++            "UserName": UserName if UserName is not None else existing.get("UserName"),
++            "UserUniqueID": (
++                UserUniqueID
++                if UserUniqueID is not None
++                else existing.get("UserUniqueID")
++            ),
++            "UserStatus": status,
++            "UserType": user_type,
++            "CredentialRule": credential_rule,
++        }
++
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command": "SetUser",
++                "operation": operation.name,
++                "user_index": user_index,
++            }
++        )
++
++    def _get_user(self, UserIndex: object) -> Result:
++        """
++        Read back a user record.
++
++        Args:
++            UserIndex (int): 1-based slot to read.
++
++        Examples:
++            - GetUser(UserIndex=1)
++        """
++        feature_check = self._require_user_feature()
++        if not feature_check.success:
++            return feature_check
++
++        index_check = self._validate_user_index(UserIndex, allow_all=False)
++        if not index_check.success:
++            return index_check
++
++        user_index = int(UserIndex)
++        user = self._users.get(user_index)
++
++        if user is None:
++            # An empty slot is a valid read, not an error — the spec reports it
++            # as an available user rather than failing the command.
++            return Result.ok(
++                {
++                    "cluster": self.cluster_id,
++                    "command": "GetUser",
++                    "user_index": user_index,
++                    "user_status": DlUserStatus.AVAILABLE.name,
++                    "user": None,
++                }
++            )
++
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command": "GetUser",
++                "user_index": user_index,
++                "user_status": DlUserStatus(int(user["UserStatus"])).name,
++                "user": {
++                    "UserIndex": user["UserIndex"],
++                    "UserName": user["UserName"],
++                    "UserUniqueID": user["UserUniqueID"],
++                    "UserStatus": DlUserStatus(int(user["UserStatus"])).name,
++                    "UserType": DlUserType(int(user["UserType"])).name,
++                    "CredentialRule": DlCredentialRule(
++                        int(user["CredentialRule"])
++                    ).name,
++                },
++            }
++        )
++
++    def _clear_user(self, UserIndex: object) -> Result:
++        """
++        Remove a user record, or all of them.
++
++        Args:
++            UserIndex (int): 1-based slot, or 0xFFFE to clear every user.
++
++        Examples:
++            - ClearUser(UserIndex=1)
++            - ClearUser(UserIndex=65534)
++        """
++        feature_check = self._require_user_feature()
++        if not feature_check.success:
++            return feature_check
++
++        index_check = self._validate_user_index(UserIndex, allow_all=True)
++        if not index_check.success:
++            return index_check
++
++        user_index = int(UserIndex)
++
++        if user_index == self.ALL_USERS_INDEX:
++            cleared = len(self._users)
++            self._users.clear()
++            return Result.ok(
++                {
++                    "cluster": self.cluster_id,
++                    "command": "ClearUser",
++                    "cleared_count": cleared,
++                    "user_index": "all",
++                }
++            )
++
++        existed = self._users.pop(user_index, None) is not None
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command": "ClearUser",
++                "cleared_count": 1 if existed else 0,
++                "user_index": user_index,
++            }
++        )
++
++    def get_user_count(self) -> int:
++        """Number of occupied user slots."""
++        return len(self._users)
++
++    # ===== Time-driven auto-relock =====
++
++    def blocks_exact_batch_advance(self) -> bool:
++        return self._relock_remaining_seconds > 0
++
++    def on_time_tick(self, tick_interval: float = 0.1) -> None:
++        elapsed = float(tick_interval)
++        if elapsed <= 0 or self._relock_remaining_seconds <= 0:
++            return
++
++        self._relock_tick_accumulator_seconds += elapsed
++        elapsed_whole_seconds = int(self._relock_tick_accumulator_seconds)
++        if elapsed_whole_seconds <= 0:
++            return
++
++        self._relock_tick_accumulator_seconds -= float(elapsed_whole_seconds)
++        self._relock_remaining_seconds = max(
++            0, self._relock_remaining_seconds - elapsed_whole_seconds
++        )
++
++        if self._relock_remaining_seconds == 0:
++            self._relock_tick_accumulator_seconds = 0.0
++            # Re-engage regardless of actuator state: the bolt was already
++            # driven open by this command, so completing the cycle is the
++            # safe end state for a door.
++            self.attributes["LockState"] = DlLockState.LOCKED
++
++    def set_actuator_enabled(self, enabled: bool) -> None:
++        """Internal/setup hook for jammed or disabled actuators."""
++        self.attributes["ActuatorEnabled"] = bool(enabled)
++
++    def __str__(self) -> str:
++        lock_state = self.attributes.get("LockState")
++        lock_type = self.attributes.get("LockType")
++        return (
++            "DoorLockCluster("
++            f"LockState={DlLockState(int(lock_state)).name}, "
++            f"LockType={DlLockType(int(lock_type)).name}, "
++            f"ActuatorEnabled={self.attributes.get('ActuatorEnabled')})"
++        )
+diff --git a/src/simulator/domain/clusters/oven_cavity_operational_state.py b/src/simulator/domain/clusters/oven_cavity_operational_state.py
+new file mode 100644
+index 0000000..2d7c43f
+--- /dev/null
++++ b/src/simulator/domain/clusters/oven_cavity_operational_state.py
+@@ -0,0 +1,227 @@
++# app/clusters/oven_cavity_operational_state.py
++
++from enum import IntEnum
++from typing import Any, Optional
++
++from src.simulator.domain.clusters.base import Cluster
++from src.simulator.domain.result import ErrorCode, Result
++
++
++class OvenCavityOperationalStateCode(IntEnum):
++    STOPPED = 0x00
++    RUNNING = 0x01
++    PAUSED = 0x02
++    ERROR = 0x03
++
++
++class OvenCavityErrorState(IntEnum):
++    NO_ERROR = 0x00
++    UNABLE_TO_START_OR_RESUME = 0x01
++    UNABLE_TO_COMPLETE_OPERATION = 0x02
++    COMMAND_INVALID_IN_STATE = 0x03
++
++
++class OvenCavityOperationalStateCluster(Cluster):
++    """Matter 1.4 Oven Cavity Operational State Cluster (0x0048).
++
++    A derivation of Operational State, following the same shape as
++    RVCOperationalState in this codebase: a state machine reported through
++    OperationalState/OperationalError, driven by Start/Stop/Pause/Resume.
++
++    Unlike the RVC cluster this one also implements Start and Stop, which the
++    spec makes mandatory for the oven cavity. A cook cycle counts down
++    CountdownTime and returns to STOPPED when it completes.
++    """
++
++    CLUSTER_REVISION = 2
++
++    DEFAULT_COOK_SECONDS = 1800  # 30 minutes
++
++    def __init__(self, cook_duration_seconds: int = DEFAULT_COOK_SECONDS):
++        super().__init__(cluster_id="OvenCavityOperationalState")
++
++        if cook_duration_seconds < 1:
++            raise ValueError("cook_duration_seconds must be >= 1")
++
++        self.device: Optional[Any] = None
++        self._cook_duration_seconds = int(cook_duration_seconds)
++        self._countdown_elapsed_seconds = 0.0
++
++        self.attributes: dict[str, Any] = {
++            "PhaseList": None,
++            "CurrentPhase": None,
++            "CountdownTime": None,
++            "OperationalStateList": [
++                {"operational_state_id": int(OvenCavityOperationalStateCode.STOPPED)},
++                {"operational_state_id": int(OvenCavityOperationalStateCode.RUNNING)},
++                {"operational_state_id": int(OvenCavityOperationalStateCode.PAUSED)},
++                {"operational_state_id": int(OvenCavityOperationalStateCode.ERROR)},
++            ],
++            "OperationalState": int(OvenCavityOperationalStateCode.STOPPED),
++            "OperationalError": {
++                "error_state_id": int(OvenCavityErrorState.NO_ERROR)
++            },
++            "ClusterRevision": self.CLUSTER_REVISION,
++        }
++
++        self.readonly_attributes: set[str] = {
++            "PhaseList",
++            "CurrentPhase",
++            "CountdownTime",
++            "OperationalStateList",
++            "OperationalState",
++            "OperationalError",
++            "ClusterRevision",
++        }
++
++        self.commands = {
++            "Start": self._start,
++            "Stop": self._stop,
++            "Pause": self._pause,
++            "Resume": self._resume,
++        }
++
++    def set_device_reference(self, device: Any) -> None:
++        self.device = device
++
++    # ===== helpers =====
++
++    def _current_state(self) -> int:
++        value = self.attributes.get("OperationalState")
++        return int(value) if isinstance(value, int) else int(
++            OvenCavityOperationalStateCode.STOPPED
++        )
++
++    def _set_state(self, state: OvenCavityOperationalStateCode) -> None:
++        self.attributes["OperationalState"] = int(state)
++
++    def _response(self, error_state: OvenCavityErrorState) -> Result:
++        self.attributes["OperationalError"] = {"error_state_id": int(error_state)}
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command_response_state": {"error_state_id": int(error_state)},
++                "operational_state": self.attributes["OperationalState"],
++            }
++        )
++
++    def is_running(self) -> bool:
++        return self._current_state() in (
++            int(OvenCavityOperationalStateCode.RUNNING),
++            int(OvenCavityOperationalStateCode.PAUSED),
++        )
++
++    # ===== commands =====
++
++    def _start(self) -> Result:
++        """
++        Begin a cook cycle.
++
++        Examples:
++            - Start()
++        """
++        state = self._current_state()
++
++        if state == int(OvenCavityOperationalStateCode.RUNNING):
++            return self._response(OvenCavityErrorState.NO_ERROR)
++
++        if state == int(OvenCavityOperationalStateCode.ERROR):
++            return self._response(OvenCavityErrorState.UNABLE_TO_START_OR_RESUME)
++
++        # A paused cycle is resumed via Resume, not restarted via Start.
++        if state == int(OvenCavityOperationalStateCode.PAUSED):
++            return self._response(OvenCavityErrorState.COMMAND_INVALID_IN_STATE)
++
++        self.attributes["PhaseList"] = ["PreHeating", "Cooking"]
++        self.attributes["CurrentPhase"] = 0
++        self.attributes["CountdownTime"] = self._cook_duration_seconds
++        self._countdown_elapsed_seconds = 0.0
++        self._set_state(OvenCavityOperationalStateCode.RUNNING)
++        return self._response(OvenCavityErrorState.NO_ERROR)
++
++    def _stop(self) -> Result:
++        """
++        End the current cook cycle.
++
++        Examples:
++            - Stop()
++        """
++        state = self._current_state()
++
++        if state == int(OvenCavityOperationalStateCode.STOPPED):
++            return self._response(OvenCavityErrorState.NO_ERROR)
++
++        self._reset_cycle()
++        return self._response(OvenCavityErrorState.NO_ERROR)
++
++    def _pause(self) -> Result:
++        """
++        Suspend a running cook cycle.
++
++        Examples:
++            - Pause()
++        """
++        state = self._current_state()
++
++        if state == int(OvenCavityOperationalStateCode.PAUSED):
++            return self._response(OvenCavityErrorState.NO_ERROR)
++
++        if state != int(OvenCavityOperationalStateCode.RUNNING):
++            return self._response(OvenCavityErrorState.COMMAND_INVALID_IN_STATE)
++
++        self._set_state(OvenCavityOperationalStateCode.PAUSED)
++        return self._response(OvenCavityErrorState.NO_ERROR)
++
++    def _resume(self) -> Result:
++        """
++        Continue a paused cook cycle.
++
++        Examples:
++            - Resume()
++        """
++        state = self._current_state()
++
++        if state == int(OvenCavityOperationalStateCode.RUNNING):
++            return self._response(OvenCavityErrorState.NO_ERROR)
++
++        if state != int(OvenCavityOperationalStateCode.PAUSED):
++            return self._response(OvenCavityErrorState.COMMAND_INVALID_IN_STATE)
++
++        self._set_state(OvenCavityOperationalStateCode.RUNNING)
++        return self._response(OvenCavityErrorState.NO_ERROR)
++
++    # ===== time =====
++
++    def _reset_cycle(self) -> None:
++        self._set_state(OvenCavityOperationalStateCode.STOPPED)
++        self.attributes["PhaseList"] = None
++        self.attributes["CurrentPhase"] = None
++        self.attributes["CountdownTime"] = None
++        self._countdown_elapsed_seconds = 0.0
++
++    def blocks_exact_batch_advance(self) -> bool:
++        return self._current_state() == int(OvenCavityOperationalStateCode.RUNNING)
++
++    def on_time_tick(self, tick_interval: float = 0.1) -> None:
++        if self._current_state() != int(OvenCavityOperationalStateCode.RUNNING):
++            return
++
++        countdown = self.attributes.get("CountdownTime")
++        if not isinstance(countdown, int):
++            return
++
++        self._countdown_elapsed_seconds += max(0.0, float(tick_interval))
++        elapsed_seconds = int(self._countdown_elapsed_seconds)
++        if elapsed_seconds <= 0:
++            return
++
++        self._countdown_elapsed_seconds -= float(elapsed_seconds)
++        remaining = max(0, countdown - elapsed_seconds)
++        self.attributes["CountdownTime"] = remaining
++
++        # Second half of the cycle is reported as the Cooking phase.
++        if remaining <= self._cook_duration_seconds // 2:
++            self.attributes["CurrentPhase"] = 1
++
++        if remaining == 0:
++            self._reset_cycle()
+diff --git a/src/simulator/domain/clusters/oven_mode.py b/src/simulator/domain/clusters/oven_mode.py
+new file mode 100644
+index 0000000..7fb863c
+--- /dev/null
++++ b/src/simulator/domain/clusters/oven_mode.py
+@@ -0,0 +1,178 @@
++# app/clusters/oven_mode.py
++
++from enum import IntEnum
++from typing import Any, Optional
++
++from src.simulator.domain.clusters.base import Cluster
++from src.simulator.domain.result import ErrorCode, Result
++
++
++class OvenModeTag(IntEnum):
++    # Common mode tags
++    AUTO = 0x0000
++    QUICK = 0x0001
++    LOW_ENERGY = 0x0004
++    # Oven-specific mode tags
++    BAKE = 0x4000
++    CONVECTION = 0x4001
++    GRILL = 0x4002
++    ROAST = 0x4003
++    CLEAN = 0x4004
++    CONVECTION_BAKE = 0x4005
++    CONVECTION_ROAST = 0x4006
++    WARMING = 0x4007
++    PROOFING = 0x4008
++    STEAM = 0x4009
++
++
++class OvenModeCluster(Cluster):
++    """Matter 1.4 Oven Mode Cluster (0x0049).
++
++    A mode-select cluster in the same family as RVCRunMode and
++    LaundryWasherMode: a fixed SupportedModes table plus the mandatory
++    ChangeToMode command.
++
++    Mode changes are refused while the cavity is running, since an oven that
++    silently switched from Bake to Clean mid-cycle would misrepresent what the
++    appliance is physically doing. The cavity cluster is consulted through a
++    device back-reference, mirroring how RVCRunMode checks
++    RVCOperationalState.
++    """
++
++    CLUSTER_REVISION = 2
++
++    MODE_BAKE = 1
++    MODE_CONVECTION = 2
++    MODE_GRILL = 3
++    MODE_ROAST = 4
++    MODE_WARMING = 5
++    MODE_CLEAN = 6
++
++    def __init__(self):
++        super().__init__(cluster_id="OvenMode")
++
++        self.device: Optional[Any] = None
++
++        self.attributes: dict[str, Any] = {
++            "SupportedModes": [
++                {
++                    "Label": "Bake",
++                    "Mode": self.MODE_BAKE,
++                    "ModeTags": [int(OvenModeTag.BAKE)],
++                },
++                {
++                    "Label": "Convection",
++                    "Mode": self.MODE_CONVECTION,
++                    "ModeTags": [int(OvenModeTag.CONVECTION)],
++                },
++                {
++                    "Label": "Grill",
++                    "Mode": self.MODE_GRILL,
++                    "ModeTags": [int(OvenModeTag.GRILL)],
++                },
++                {
++                    "Label": "Roast",
++                    "Mode": self.MODE_ROAST,
++                    "ModeTags": [int(OvenModeTag.ROAST)],
++                },
++                {
++                    "Label": "Warming",
++                    "Mode": self.MODE_WARMING,
++                    "ModeTags": [int(OvenModeTag.WARMING)],
++                },
++                {
++                    "Label": "Clean",
++                    "Mode": self.MODE_CLEAN,
++                    "ModeTags": [int(OvenModeTag.CLEAN)],
++                },
++            ],
++            "CurrentMode": self.MODE_BAKE,
++            "ClusterRevision": self.CLUSTER_REVISION,
++        }
++
++        self.readonly_attributes: set[str] = {
++            "SupportedModes",
++            "CurrentMode",
++            "ClusterRevision",
++        }
++
++        self.commands = {
++            "ChangeToMode": self._change_to_mode,
++        }
++
++    def set_device_reference(self, device: Any) -> None:
++        self.device = device
++
++    def _find_mode_entry(self, mode_id: int) -> Optional[dict[str, Any]]:
++        supported = self.attributes.get("SupportedModes")
++        if not isinstance(supported, list):
++            return None
++        for entry in supported:
++            if isinstance(entry, dict) and entry.get("Mode") == mode_id:
++                return entry
++        return None
++
++    def mode_label(self, mode_id: int) -> Optional[str]:
++        entry = self._find_mode_entry(mode_id)
++        return entry.get("Label") if entry else None
++
++    def _cavity_is_running(self) -> bool:
++        """True when the oven cavity is mid-cycle."""
++        if self.device is None:
++            return False
++        cavity = self.device.get_cluster(1, "OvenCavityOperationalState")
++        if cavity is None:
++            return False
++        return bool(cavity.is_running())
++
++    def _change_to_mode(self, NewMode: Any) -> Result:
++        """
++        Switch the oven to a different cooking mode.
++
++        Args:
++            NewMode (int): Mode id from SupportedModes.
++
++        Examples:
++            - ChangeToMode(NewMode=1)   # Bake
++            - ChangeToMode(NewMode=3)   # Grill
++        """
++        if isinstance(NewMode, bool) or not isinstance(NewMode, int):
++            return Result.fail(
++                ErrorCode.INVALID_ARGUMENT,
++                "NewMode must be an integer",
++                "Usage: ChangeToMode(NewMode=1)",
++            )
++
++        if self._find_mode_entry(NewMode) is None:
++            supported = [
++                entry.get("Mode")
++                for entry in self.attributes["SupportedModes"]
++                if isinstance(entry, dict)
++            ]
++            return Result.fail(
++                ErrorCode.UNSUPPORTED_MODE,
++                f"Unsupported oven mode: {NewMode}",
++                f"Supported modes: {supported}",
++            )
++
++        current_mode = self.attributes["CurrentMode"]
++        if current_mode == NewMode:
++            return Result.ok({"old_mode": current_mode, "new_mode": NewMode})
++
++        if self._cavity_is_running():
++            return Result.fail(
++                ErrorCode.INVALID_IN_MODE,
++                "Cannot change oven mode while the cavity is running",
++                "Stop or pause the oven before switching modes.",
++            )
++
++        self.attributes["CurrentMode"] = NewMode
++        return Result.ok(
++            {
++                "cluster": self.cluster_id,
++                "command": "ChangeToMode",
++                "old_mode": current_mode,
++                "new_mode": NewMode,
++                "label": self.mode_label(NewMode),
++            }
++        )
+diff --git a/src/simulator/domain/devices/door_lock.py b/src/simulator/domain/devices/door_lock.py
+new file mode 100644
+index 0000000..a39d171
+--- /dev/null
++++ b/src/simulator/domain/devices/door_lock.py
+@@ -0,0 +1,53 @@
++# app/devices/door_lock.py
++
++from src.simulator.domain.devices.base import Device
++from src.simulator.domain.clusters.basic_information import BasicInformationCluster
++from src.simulator.domain.clusters.identify import IdentifyCluster, IdentifyTypeEnum
++from src.simulator.domain.clusters.door_lock import (
++    DlLockState,
++    DlLockType,
++    DoorLockCluster,
++)
++
++
++class DoorLock(Device):
++    """Matter Door Lock device (0x000A).
++
++    Endpoint 1 carries the mandatory Identify and DoorLock clusters,
++    supporting LockDoor and UnlockDoor.
++
++    The lock has no environment coupling, so it is registered with no
++    aggregator. It starts locked, which is the safe default for a door.
++    """
++
++    def __init__(self, device_id):
++        super().__init__(
++            device_id,
++            "door_lock",
++            BasicInformationCluster(
++                vendor_name="LG Electronics",
++                vendor_id=1,
++                product_name="Door Lock",
++                product_id=0x000A,
++            ),
++        )
++
++        self.add_cluster(1, IdentifyCluster(IdentifyTypeEnum.VISIBLE_INDICATOR))
++        self.add_cluster(
++            1,
++            DoorLockCluster(
++                lock_type=DlLockType.DEADBOLT,
++                initial_lock_state=DlLockState.LOCKED,
++                features=DoorLockCluster.FEATURE_USR,
++            ),
++        )
++
++    def is_locked(self) -> bool:
++        return self.get_attribute(1, "DoorLock", "LockState") == DlLockState.LOCKED
++
++    def __str__(self) -> str:
++        lock_state = self.get_attribute(1, "DoorLock", "LockState")
++        state_name = (
++            DlLockState(int(lock_state)).name if lock_state is not None else "UNKNOWN"
++        )
++        return f"DoorLock(ID={self.device_id}, LockState={state_name})"
+diff --git a/src/simulator/domain/devices/oven.py b/src/simulator/domain/devices/oven.py
+new file mode 100644
+index 0000000..2c61dc2
+--- /dev/null
++++ b/src/simulator/domain/devices/oven.py
+@@ -0,0 +1,88 @@
++# app/devices/oven.py
++
++from src.simulator.domain.devices.base import Device
++from src.simulator.domain.clusters.basic_information import BasicInformationCluster
++from src.simulator.domain.clusters.oven_cavity_operational_state import (
++    OvenCavityOperationalStateCluster,
++)
++from src.simulator.domain.clusters.oven_mode import OvenModeCluster
++from src.simulator.domain.clusters.temperature_control import (
++    FeatureFlag,
++    TemperatureControlCluster,
++)
++
++
++class Oven(Device):
++    """Matter 1.4 Oven device (0x007B).
++
++    Endpoint 1 carries the cooking surface: OvenMode selects what the oven is
++    doing, OvenCavityOperationalState runs the cycle, and TemperatureControl
++    holds the setpoint.
++
++    Both oven clusters are new to this codebase, which is why this device
++    supports oven-specific commands.
++
++    The oven does not couple to the room temperature aggregator. A real oven
++    obviously heats its kitchen, but the aggregator's generic path keys off
++    OnOff + Thermostat, and this device has neither; wiring it in would mean
++    special-casing the aggregator, which is a separate change from adding the
++    device.
++    """
++
++    # Ovens run hotter than the TemperatureControl defaults (5-95°C).
++    MIN_TEMPERATURE = 5000  # 50.0 °C
++    MAX_TEMPERATURE = 25000  # 250.0 °C
++    DEFAULT_TEMPERATURE = 18000  # 180.0 °C
++    TEMPERATURE_STEP = 500  # 5.0 °C
++
++    def __init__(self, device_id):
++        super().__init__(
++            device_id,
++            "oven",
++            BasicInformationCluster(
++                vendor_name="LG Electronics",
++                vendor_id=1,
++                product_name="Oven",
++                product_id=0x007B,
++            ),
++        )
++
++        oven_mode = OvenModeCluster()
++        oven_mode.set_device_reference(self)
++        self.add_cluster(1, oven_mode)
++
++        cavity = OvenCavityOperationalStateCluster()
++        cavity.set_device_reference(self)
++        self.add_cluster(1, cavity)
++
++        temperature_control = TemperatureControlCluster(
++            features=FeatureFlag.TN | FeatureFlag.STEP
++        )
++        temperature_control.attributes["MinTemperature"] = self.MIN_TEMPERATURE
++        temperature_control.attributes["MaxTemperature"] = self.MAX_TEMPERATURE
++        temperature_control.attributes["TemperatureSetpoint"] = self.DEFAULT_TEMPERATURE
++        temperature_control.attributes["Step"] = self.TEMPERATURE_STEP
++        self.add_cluster(1, temperature_control)
++
++    def is_cooking(self) -> bool:
++        cavity = self.get_cluster(1, "OvenCavityOperationalState")
++        return bool(cavity.is_running()) if cavity else False
++
++    def __str__(self) -> str:
++        mode_cluster = self.get_cluster(1, "OvenMode")
++        cavity = self.get_cluster(1, "OvenCavityOperationalState")
++        setpoint = self.get_attribute(1, "TemperatureControl", "TemperatureSetpoint")
++
++        mode_label = "Unknown"
++        if mode_cluster is not None:
++            current_mode = mode_cluster.attributes.get("CurrentMode")
++            mode_label = mode_cluster.mode_label(current_mode) or "Unknown"
++
++        state = "Unknown"
++        if cavity is not None:
++            state = "RUNNING" if cavity.is_running() else "STOPPED"
++
++        setpoint_text = (
++            f"{setpoint / 100:.0f}°C" if isinstance(setpoint, int) else "N/A"
++        )
++        return f"Oven(ID={self.device_id}, Mode={mode_label}, State={state}, Setpoint={setpoint_text})"
+diff --git a/src/simulator/domain/devices/smart_plug.py b/src/simulator/domain/devices/smart_plug.py
+new file mode 100644
+index 0000000..72c5247
+--- /dev/null
++++ b/src/simulator/domain/devices/smart_plug.py
+@@ -0,0 +1,149 @@
++# app/devices/smart_plug.py
++
++from src.simulator.domain.devices.base import Device
++from src.simulator.domain.clusters.basic_information import BasicInformationCluster
++from src.simulator.domain.clusters.identify import IdentifyCluster, IdentifyTypeEnum
++from src.simulator.domain.clusters.onoff import OnOffCluster
++from src.simulator.domain.clusters.power_topology import PowerTopologyCluster
++from src.simulator.domain.clusters.electrical_power_measurement import (
++    ElectricalPowerMeasurementCluster,
++    MeasurementTypeEnum,
++    PowerModeEnum,
++)
++from src.simulator.domain.clusters.electrical_energy_measurement import (
++    ElectricalEnergyMeasurementCluster,
++)
++from src.simulator.domain.result import Result
++
++
++class SmartPlug(Device):
++    """Matter On/Off Plug-in Unit (0x010A) with on-board electrical metering.
++
++    Everything sits on endpoint 1. The Heat Pump puts its Electrical Sensor on a
++    separate endpoint, but the rest of the codebase assumes endpoint 1 for
++    non-heat-pump devices (see candidate_sampler's
++    `endpoint_id = 4 if device_type == "heat_pump" else 1`), so keeping the plug
++    single-endpoint avoids a second special case.
++
++    The plug switches a load rather than affecting the environment, so it is
++    deliberately absent from every aggregator's interested_device_types. Its
++    observable dynamics are electrical: ActivePower and the AC measurements
++    track the OnOff state, matching the fixed-draw modelling the Heat Pump
++    already uses (no per-tick energy integration).
++    """
++
++    # Nominal switched load, in mW. Stands in for whatever is plugged in.
++    _NOMINAL_ACTIVE_POWER_MW = 60_000  # 60 W
++    _NOMINAL_RMS_VOLTAGE_MV = 220_000  # 220 V
++    _NOMINAL_POWER_FACTOR = 9_500  # 0.95, in hundredths of a percent
++
++    def __init__(self, device_id):
++        super().__init__(
++            device_id,
++            "smart_plug",
++            BasicInformationCluster(
++                vendor_name="LG Electronics",
++                vendor_id=1,
++                product_name="Smart Plug",
++                product_id=0x010A,
++            ),
++        )
++
++        self.add_cluster(1, IdentifyCluster(IdentifyTypeEnum.VISIBLE_INDICATOR))
++        self.add_cluster(1, OnOffCluster())
++        self.add_cluster(
++            1, PowerTopologyCluster(features=PowerTopologyCluster.FEATURE_NODE)
++        )
++
++        power_measurement = ElectricalPowerMeasurementCluster(
++            power_mode=PowerModeEnum.AC,
++            feature_map=ElectricalPowerMeasurementCluster.FEATURE_ALTC,
++            optional_attributes={
++                "Voltage",
++                "ActiveCurrent",
++                "RMSVoltage",
++                "RMSCurrent",
++                "RMSPower",
++                "PowerFactor",
++                "ApparentPower",
++            },
++        )
++        self.add_cluster(1, power_measurement)
++
++        energy_measurement = ElectricalEnergyMeasurementCluster(
++            feature_map=(
++                ElectricalEnergyMeasurementCluster.FEATURE_IMPE
++                | ElectricalEnergyMeasurementCluster.FEATURE_CUME
++            ),
++        )
++        # Give the meter a defined zero rather than leaving the struct null.
++        energy_measurement.update_cumulative_energy_imported(0)
++        self.add_cluster(1, energy_measurement)
++
++        # Start consistent with the powered-off OnOff default.
++        self._sync_load_measurements()
++
++    def _sync_load_measurements(self) -> None:
++        """Make the electrical measurements agree with the current OnOff state.
++
++        The measurement attributes are read-only to callers, so the device is
++        what keeps them truthful: a plug that is off draws nothing.
++        """
++        power_measurement = self.get_cluster(1, "ElectricalPowerMeasurement")
++        if power_measurement is None:
++            return
++
++        is_on = bool(self.get_attribute(1, "OnOff", "OnOff"))
++
++        if is_on:
++            active_power = self._NOMINAL_ACTIVE_POWER_MW
++            rms_voltage = self._NOMINAL_RMS_VOLTAGE_MV
++            power_factor = self._NOMINAL_POWER_FACTOR
++            # I = P / V, converted to mA; both inputs are in milli-units so the
++            # ratio is already in amps.
++            rms_current = round(active_power / rms_voltage * 1000)
++            apparent_power = round(active_power / (power_factor / 10_000))
++        else:
++            active_power = 0
++            rms_voltage = self._NOMINAL_RMS_VOLTAGE_MV  # mains stays present
++            power_factor = 0
++            rms_current = 0
++            apparent_power = 0
++
++        for measurement_type, value in (
++            (MeasurementTypeEnum.ACTIVE_POWER, active_power),
++            (MeasurementTypeEnum.RMS_POWER, active_power),
++            (MeasurementTypeEnum.APPARENT_POWER, apparent_power),
++            (MeasurementTypeEnum.VOLTAGE, rms_voltage),
++            (MeasurementTypeEnum.RMS_VOLTAGE, rms_voltage),
++            (MeasurementTypeEnum.ACTIVE_CURRENT, rms_current),
++            (MeasurementTypeEnum.RMS_CURRENT, rms_current),
++            (MeasurementTypeEnum.POWER_FACTOR, power_factor),
++        ):
++            power_measurement.update_measurement(measurement_type, value)
++
++    def get_active_power_watts(self) -> float:
++        """Current switched load in watts."""
++        active_power = self.get_attribute(1, "ElectricalPowerMeasurement", "ActivePower")
++        if not isinstance(active_power, int):
++            return 0.0
++        return float(active_power) / 1000.0
++
++    def execute_command(
++        self, endpoint_id: int, cluster_id: str, command_id: str, **args
++    ) -> Result:
++        """Execute command, then re-derive metering from the new power state."""
++        result = super().execute_command(endpoint_id, cluster_id, command_id, **args)
++
++        if result.success and cluster_id == "OnOff":
++            self._sync_load_measurements()
++
++        return result
++
++    def __str__(self) -> str:
++        is_on = bool(self.get_attribute(1, "OnOff", "OnOff"))
++        return (
++            f"SmartPlug(ID={self.device_id}, "
++            f"State={'ON' if is_on else 'OFF'}, "
++            f"Power={self.get_active_power_watts():.1f}W)"
++        )
+diff --git a/src/simulator/domain/home.py b/src/simulator/domain/home.py
+index 3778a7b..d0ec4ae 100644
+--- a/src/simulator/domain/home.py
++++ b/src/simulator/domain/home.py
+@@ -10,6 +10,8 @@ from src.simulator.domain.result import Result, ResultBuilder, ErrorCode
+ from src.simulator.domain.aggregators.registry import AGGREGATOR_REGISTRY
+ from src.simulator.domain.aggregators.base import Aggregator
+ from src.simulator.domain.devices.base import Device
++from src.simulator.domain.devices.laundry_washer import LaundryWasher
++from src.simulator.domain.clusters.operational_state import OperationalStateEnum
+ import json
+ 
+ 
+@@ -30,6 +32,9 @@ class Home:
+     ):  
+         
+         self.tick_interval = tick_interval
++        self.clock_paused = False
++        self.clock_speed = 1
++        self.security_alerts: set[str] = set()
+         self.enable_aggregators = enable_aggregators
+         self.current_tick = 0
+         self.max_ticks: Optional[int] = max_ticks
+@@ -174,19 +179,25 @@ class Home:
+             while self.is_running:
+                 tick_start = time.perf_counter()
+ 
++                if self.clock_paused:
++                    self.__process_api_queue()
++                    time.sleep(0.02)
++                    continue
++
+                 self.__process_time_aware_devices()
+                 self.__process_aggregators()
+                 self.__process_schedular_queue()
+                 self.__process_api_queue()
+ 
+                 elapsed = time.perf_counter() - tick_start
++                wall_interval = self.tick_interval / self.clock_speed
+                 
+                 if (
+                     not self.fast_forward
+-                    and elapsed < self.tick_interval
++                    and elapsed < wall_interval
+                     and not self._skip_sleep_once
+                 ):
+-                    time.sleep(self.tick_interval - elapsed)
++                    time.sleep(wall_interval - elapsed)
+                 if self._skip_sleep_once:
+                     self._skip_sleep_once = False
+                 if self._skip_increment_once:
+@@ -254,12 +265,28 @@ class Home:
+         rooms_to_process = (
+             room_ids if room_ids is not None else self.time_aware_devices_by_room.keys()
+         )
++        track_laundry = any(wf.get("laundry_trigger") and wf["status"] == "pending"
++                            for wf in self.workflows_by_id.values())
+         for room_id in rooms_to_process:
+             devices = self.time_aware_devices_by_room.get(room_id)
+             if not devices:
+                 continue
+             for device in devices.values():
++                washer = device if track_laundry and isinstance(device, LaundryWasher) else None
++                was_running = washer is not None and (
++                    washer.operational_state.attributes["OperationalState"] == OperationalStateEnum.RUNNING
++                )
+                 device.on_time_tick()
++                if was_running and washer.operational_state.attributes["OperationalState"] == OperationalStateEnum.STOPPED:
++                    self._complete_laundry_workflows(washer.device_id)
++
++    def _complete_laundry_workflows(self, washer_id: str) -> None:
++        for workflow in list(self.workflows_by_id.values()):
++            trigger = workflow.get("laundry_trigger")
++            if workflow["status"] == "pending" and trigger and trigger["washer_id"] == washer_id:
++                workflow["start_time"] = self.get_virtual_now_str()
++                workflow["start_seconds"] = self.get_virtual_now_seconds()
++                self.__start_workflow(workflow["workflow_id"])
+ 
+     def __process_aggregators(self, room_ids: Optional[List[str]] = None):
+         
+@@ -442,6 +469,18 @@ class Home:
+             return self.get_workflow_list(**args)
+         elif api_type == "get_current_time":
+             return Result.ok({"now": self.get_virtual_now_str()})
++        elif api_type == "get_virtual_home_state":
++            return self._get_virtual_home_state()
++        elif api_type == "set_room_environment":
++            return self._set_room_environment(**args)
++        elif api_type == "set_security_alert":
++            return self._set_security_alert(**args)
++        elif api_type == "schedule_laundry_completion":
++            return self._schedule_laundry_completion(**args)
++        elif api_type == "set_clock":
++            self.clock_paused = args["paused"]
++            self.clock_speed = args["speed"]
++            return Result.ok({"paused": self.clock_paused, "speed": self.clock_speed})
+         elif api_type == "start_workflow":
+             return self.__start_workflow(**args)
+         elif api_type == "cancel_workflow":
+@@ -850,13 +889,13 @@ class Home:
+                     from_dt = datetime.strptime(from_time, "%Y-%m-%d %H:%M:%S")
+                     from_s = (from_dt - base_dt).total_seconds()
+                     workflows = [
+-                        wf for wf in workflows if wf["start_seconds"] >= from_s
++                        wf for wf in workflows if wf["start_seconds"] is not None and wf["start_seconds"] >= from_s
+                     ]
+ 
+                 if to_time:
+                     to_dt = datetime.strptime(to_time, "%Y-%m-%d %H:%M:%S")
+                     to_s = (to_dt - base_dt).total_seconds()
+-                    workflows = [wf for wf in workflows if wf["start_seconds"] <= to_s]
++                    workflows = [wf for wf in workflows if wf["start_seconds"] is not None and wf["start_seconds"] <= to_s]
+ 
+             except Exception:
+                 return Result.fail(
+@@ -979,6 +1018,7 @@ class Home:
+         self.__remove_device_from_aggregators(device_id)
+         self.__remove_device_from_room(device_id)
+         self.devices_by_id.pop(device_id, None)
++        self.security_alerts.discard(device_id)
+         return Result.ok({"device_id": device_id})
+ 
+     def __remove_device_from_aggregators(self, device_id: str) -> None:
+@@ -1131,6 +1171,94 @@ class Home:
+             result[agg.agg_type] = agg.get_current_value()
+         return Result.ok(result)
+ 
++    def _get_virtual_home_state(self) -> Result:
++        snapshot = self._get_home_state().data
++        snapshot["clock"] = {"paused": self.clock_paused, "speed": self.clock_speed, "running": self.is_running}
++        workflows = []
++        for workflow in self.workflows_by_id.values():
++            summary = {key: workflow[key] for key in ("workflow_id", "description", "start_time", "status", "current_step", "total_steps")}
++            summary["error"] = workflow.get("error")
++            if workflow.get("laundry_trigger"):
++                summary["laundry_trigger"] = workflow["laundry_trigger"]
++            summary["steps"] = [self._virtual_home_step(step) for step in workflow["steps"]]
++            workflows.append(summary)
++        snapshot["workflows"] = workflows
++        snapshot["security_alerts"] = sorted(self.security_alerts)
++        return Result.ok(snapshot)
++
++    @staticmethod
++    def _virtual_home_step(step: dict[str, Any]) -> dict[str, Any]:
++        args = step["args"]
++        detail = {key: args[key] for key in ("device_id", "cluster_id", "command_id", "attribute_id")
++                  if isinstance(args.get(key), str)}
++        command_args = args.get("args")
++        if detail.get("cluster_id") == "LevelControl" and isinstance(command_args, dict):
++            level = command_args.get("Level")
++            if type(level) is int:
++                detail["level"] = level
++        value = args.get("value")
++        if step["tool"] == "write_attribute" and isinstance(value, (int, float, bool)):
++            detail["value"] = value
++        return detail
++
++    def _set_security_alert(self, device_id: str, active: bool) -> Result:
++        entry = self.devices_by_id.get(device_id)
++        if entry is None:
++            return ResultBuilder.device_not_found(device_id)
++        _, device = entry
++        if device.device_type != "door_lock":
++            return Result.fail(
++                ErrorCode.VALIDATION_ERROR, "Door lock required",
++                "Security alerts can only be simulated on door locks",
++            )
++        if active:
++            self.security_alerts.add(device_id)
++        else:
++            self.security_alerts.discard(device_id)
++        return Result.ok({"device_id": device_id, "active": active})
++
++    def _set_room_environment(self, room_id: str, state: dict[str, int]) -> Result:
++        room_aggs = self.aggregators_by_room.get(room_id)
++        if room_aggs is None:
++            return self._get_room_states(room_id)
++        if not state.keys() <= room_aggs.keys():
++            return Result.fail(ErrorCode.VALIDATION_ERROR, "Room environment unavailable",
++                               "The requested room has no aggregator for one or more settings")
++        for key, value in state.items():
++            agg = room_aggs[key]
++            agg.baseline_value = agg.current_value = value
++            agg.sync_environment_to_devices()
++        return self._get_room_states(room_id)
++
++    def _schedule_laundry_completion(self, washer_id: str, light_id: str) -> Result:
++        washer_entry = self.devices_by_id.get(washer_id)
++        light_entry = self.devices_by_id.get(light_id)
++        if not washer_entry or not isinstance(washer_entry[1], LaundryWasher):
++            return ResultBuilder.device_not_found(washer_id)
++        if not light_entry or light_entry[1].device_type not in {"dimmable_light", "on_off_light"}:
++            return ResultBuilder.device_not_found(light_id)
++        trigger = {"washer_id": washer_id, "light_id": light_id}
++        for workflow in self.workflows_by_id.values():
++            if workflow["status"] == "pending" and workflow.get("laundry_trigger") == trigger:
++                return Result.ok({"workflow_id": workflow["workflow_id"]})
++        workflow_id = str(uuid.uuid4())
++        self.workflows_by_id[workflow_id] = {
++            "workflow_id": workflow_id,
++            "description": f"Turn on {light_id.replace('_', ' ')} after laundry finishes",
++            "laundry_trigger": trigger,
++            "start_time": None,
++            "start_seconds": None,
++            "status": "pending",
++            "current_step": 0,
++            "total_steps": 1,
++            "steps": [{"tool": "execute_command", "args": {
++                "device_id": light_id, "endpoint_id": 1, "cluster_id": "OnOff",
++                "command_id": "On", "args": {},
++            }}],
++            "error": None,
++        }
++        return Result.ok({"workflow_id": workflow_id})
++
+     def _get_home_state(self) -> Result:
+         
+         snapshot: Dict[str, Any] = {

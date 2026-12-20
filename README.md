@@ -6,29 +6,49 @@ The interface visualizes the simulated home, its devices, room conditions, and
 virtual time. It supports manual device control, optional model-driven
 conversation, scheduled actions, and activity history with JSON export.
 
-## Run against a compatible simulator
+## Installation
 
-The frontend uses the existing simulator API for all home state and device
-operations. A running SimuHome backend with the 2D interface extension is
-required. The original public SimuHome `main` does not yet provide that extension.
-See [backend integration](backend/README.md) for the required backend capabilities.
+Requirements: Python 3.13+, `uv`, Node.js 22.12+ (or 20.19+), `ffmpeg`, and
+an authorized Tiled map and licensed artwork for the original scene.
 
-1. Start the compatible simulator at `http://127.0.0.1:8000` with its authorized
-   example home and locally generated art assets.
-2. Install Node.js 22.12+ (or 20.19+) and run:
+Set up the simulator from the supported public SimuHome commit and apply the
+included backend patch in a dedicated checkout:
 
-   ```bash
-   cd frontend
-   npm ci
-   npm run dev
-   ```
+```bash
+git clone https://github.com/holi-lab/SimuHome-GUI.git
+git clone https://github.com/holi-lab/SimuHome.git
+cd SimuHome
+git switch --detach 83d28837b69f0cbf1bc02ed5334cb8b561a9d54d
+git apply --check ../SimuHome-GUI/backend/simuhome-main.patch
+git apply ../SimuHome-GUI/backend/simuhome-main.patch
+cp -R ../SimuHome-GUI/backend/src/. src/
+uv sync --locked
+```
 
-3. Open `http://127.0.0.1:5173/virtual-home/`. The development server proxies API
-   and art requests to the simulator on port 8000.
+Provide the locally licensed art archives and an authorized map as described
+in [backend integration](backend/README.md). From the simulator root:
 
-To generate a production frontend, run `npm run build` from `frontend/`. The
-original simulator application serves the compiled bundle under `/virtual-home/`
-when it is installed at `src/virtual_home/frontend/dist/` in the simulator checkout.
+```bash
+uv run python -m src.virtual_home.build_art_atlas
+uv run python -m uvicorn src.simulator.api.app:app --host 127.0.0.1 --port 8000
+```
+
+In a separate terminal, start the GUI from the SimuHome-GUI repository:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [http://127.0.0.1:5173/virtual-home/](http://127.0.0.1:5173/virtual-home/).
+The frontend proxies API and art requests to the simulator on port 8000.
+Use a dedicated simulator instance because opening or resetting the demo can
+initialize or change the connected simulator's home state.
+
+To serve a production frontend, run `npm run build` inside `frontend/`, then
+copy its `dist/` directory into `src/virtual_home/frontend/dist/` of the simulator
+checkout before starting the simulator. Open `/virtual-home/` on port 8000.
 
 ## Use the interface
 
@@ -43,7 +63,9 @@ when it is installed at `src/virtual_home/frontend/dist/` in the simulator check
 Model settings belong on the simulator server. Use an OpenAI-compatible endpoint
 with structured JSON support. Set `SIMUHOME_GUI_AGENT_BASE_URL`,
 `SIMUHOME_GUI_AGENT_MODEL`, and, if needed, `SIMUHOME_GUI_AGENT_API_KEY` in the
-server environment. Do not put credentials in this frontend.
+server environment. Set `SIMUHOME_GUI_AGENT_TEMPERATURE` if your model requires
+a particular temperature (the default is `0`). Do not put credentials in this
+frontend.
 
 ## Assets and licensing
 

@@ -75,6 +75,7 @@ def run_agent(payload: AgentRequest, request: Request) -> dict[str, Any]:
     from src.agents.strategies.react_agent import ReActAgent, ReActConfig
     from src.agents.tools import ToolConfig, get_tool_config, set_tool_config
     from src.agents.types import ChatMessage
+    from src.virtual_home.agent_prompt import VIRTUAL_HOME_SYSTEM_PROMPT
 
     port = request.scope["server"][1]
     simulator_url = os.getenv("SIMUHOME_GUI_SIMULATOR_URL", f"http://127.0.0.1:{port}/api")
@@ -83,10 +84,11 @@ def run_agent(payload: AgentRequest, request: Request) -> dict[str, Any]:
     try:
         provider = OpenAIChatProvider(
             model=model, api_base=api_base, api_key=os.getenv("SIMUHOME_GUI_AGENT_API_KEY") or "local",
-            temperature=1 if model == "gpt-6-luna" else 0, timeout=30, max_retries=1,
+            temperature=float(os.getenv("SIMUHOME_GUI_AGENT_TEMPERATURE", "0")),
+            timeout=30, max_retries=1,
         )
         agent = ReActAgent(provider, config=ReActConfig(
-            max_steps=16, max_workflow_polls=1, prompt_version="virtual_home"
+            max_steps=16, max_workflow_polls=1
         ))
         clock = _result_or_raise(_queue_api("get_current_time"))
         result = agent.run(
@@ -94,6 +96,7 @@ def run_agent(payload: AgentRequest, request: Request) -> dict[str, Any]:
             user_location=payload.room,
             current_time=clock["data"]["now"],
             history=[ChatMessage(turn.role, turn.content) for turn in payload.history],
+            system_prompt=VIRTUAL_HOME_SYSTEM_PROMPT,
         )
     except AgentExecutionError as error:
         partial = getattr(error, "partial_result", None)
@@ -152,7 +155,7 @@ def get_virtual_home_state() -> dict[str, Any]:
     current_home = get_home()
     if current_home.is_running:
         return _result_or_raise(current_home.queue_api("get_virtual_home_state"))
-    return ResponseBuilder.from_result(current_home._get_home_state())
+    return ResponseBuilder.from_result(current_home._get_virtual_home_state())
 
 
 def _snapshot() -> dict[str, Any]:

@@ -1,9 +1,7 @@
 """Tiled `.tmj` -> `scene.json` import step for the virtual-home GUI.
 
-This is an *import* step, not a runtime dependency. Tiled models static layout;
-the 협약 requirement (A-1 가) is dynamic device state driving the visuals, so the
-GUI renders from `scene.json` and the simulator's `/home/state`, never from the
-`.tmj` directly. Re-run this only when the map is re-authored.
+Tiled models the static layout. The renderer uses the converted scene and the
+simulator state to show live device changes.
 
 Coordinates are emitted in **tile units** rather than pixels, so the renderer is
 resolution-independent and `sprite` stays a pure art hint the logic never reads.
@@ -24,9 +22,7 @@ from typing import Any
 FLIP_MASK = 0x80000000 | 0x40000000 | 0x20000000
 
 # Tiled `tile.type` -> SimuHome `device_type`. Every value must exist in
-# DEVICE_FACTORY; absent keys are treated as decor and skipped. The predecessor
-# map in IITP_SmartHome predates the current catalog and flattened most
-# appliances to `on_off_light` -- see the comments for what changed.
+# simulator device catalog; absent keys are treated as decor and skipped.
 TYPE_MAP: dict[str, str] = {
     "ac": "air_conditioner",
     "oven": "oven",                       # was on_off_light; oven is a real type now
