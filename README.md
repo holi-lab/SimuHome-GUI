@@ -47,10 +47,13 @@ server environment. Do not put credentials in this frontend.
 
 ## Assets and licensing
 
-The original implementation uses external tile and character art. Art archives,
-extracted PNGs, and the existing Tiled map are excluded pending redistribution
-rights review. Their absence prevents the original scene from rendering until
-an authorized map and its artwork are available on the simulator server.
+The original implementation uses LimeZu Modern Interiors and Modern Office art.
+The licenses included in the local art packs prohibit redistribution of the
+assets. Modern Interiors requires credit. Artwork by [LimeZu](https://limezu.itch.io/).
+Use your own licensed copies of the archives to generate the runtime assets.
+The existing Tiled map is also withheld pending authorization from its authors.
+An authorized map and its artwork must be available on the simulator server
+for the original scene to render.
 
 The source and asset license scope needs to be confirmed by the maintainers
 before publication. The linked SimuHome repository declares CC BY-NC-ND 4.0;
